@@ -25,7 +25,7 @@ from fastapi import Body, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response, StreamingResponse
 
-from api import pareamento, supabase_client
+from api import pareamento, supabase_client, teclado_tv
 
 from app.scrapers.animefire_scraper import AnimeFireScraper
 from app.scrapers.animesdrive_scraper import AnimesDriveScraper
@@ -931,3 +931,45 @@ async def dispositivo_aprovar(dados: dict = Body(...), authorization: str = Head
     if not entregue:  # outro celular aprovou primeiro, ou expirou durante a criação
         raise HTTPException(status_code=410, detail="Este código já foi usado ou expirou.")
     return {"ok": True, "nome": info["nome"]}
+
+
+# ----------------------------------------------------------------------
+# TECLADO DA TV — digitar no celular (ver api/teclado_tv.py)
+# ----------------------------------------------------------------------
+_teclados = teclado_tv.TecladosTV()
+
+
+# Rotas `def` (e não `async def`): validar o token é uma chamada bloqueante, e a TV pergunta
+# com frequência — o FastAPI as roda fora do loop.
+@app.post("/tv/teclado/esperar")
+def teclado_esperar(dados: dict = Body(...), authorization: str = Header(None)):
+    """A TV, com o teclado aberto, pergunta se chegou texto do celular."""
+    _exige_supabase()
+    usuario = _usuario_atual(authorization)
+    sessao = str(dados.get("sessao", ""))[:40]
+    if not sessao:
+        raise HTTPException(status_code=400, detail="Informe a sessão do teclado.")
+    return _teclados.esperar(usuario["id"], sessao, str(dados.get("titulo", "")), str(dados.get("atual", "")))
+
+
+@app.get("/tv/teclado")
+def teclado_estado(authorization: str = Header(None)):
+    """O celular pergunta se há uma TV desta conta esperando texto."""
+    _exige_supabase()
+    return _teclados.estado(_usuario_atual(authorization)["id"])
+
+
+@app.post("/tv/teclado")
+def teclado_enviar(dados: dict = Body(...), authorization: str = Header(None)):
+    """O celular manda o texto digitado para a TV."""
+    _exige_supabase()
+    usuario = _usuario_atual(authorization)
+    try:
+        seq = int(dados.get("seq", 0))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Sequência inválida.")
+    ok = _teclados.enviar(
+        usuario["id"], str(dados.get("sessao", "")), str(dados.get("texto", "")), seq, bool(dados.get("confirmar")))
+    if not ok:
+        raise HTTPException(status_code=409, detail="O teclado da TV foi fechado. Abra-o de novo.")
+    return {"ok": True}
